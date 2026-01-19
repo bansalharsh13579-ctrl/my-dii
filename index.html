@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>For My Didii</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050005; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; }
+        
+        #video-container {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 160px; height: 120px;
+            border: 2px solid rgba(255, 0, 85, 0.5);
+            border-radius: 12px;
+            overflow: hidden;
+            transform: scaleX(-1);
+            opacity: 0.7;
+        }
+        #input-video { width: 100%; height: 100%; object-fit: cover; }
+        
+        #ui-layer { position: absolute; top: 20px; left: 20px; pointer-events: none; }
+        
+        .hud-panel {
+            background: rgba(30, 0, 10, 0.85);
+            padding: 20px;
+            border-radius: 12px;
+            border-left: 4px solid #ff0055;
+            color: white;
+            backdrop-filter: blur(5px);
+            width: 250px;
+            box-shadow: 0 0 15px rgba(255, 0, 80, 0.2);
+        }
+
+        h2 { margin: 0 0 10px 0; font-size: 20px; color: #ff0055; text-transform: uppercase; letter-spacing: 1px; }
+        p { margin: 8px 0; font-size: 14px; color: #ffcccc; display: flex; align-items: center; }
+        .icon { width: 24px; font-size: 18px; margin-right: 10px; }
+        
+        #current-shape {
+            position: absolute; bottom: 20px; left: 20px;
+            font-size: 40px; font-weight: 900; 
+            color: rgba(255,255,255,0.1); 
+            pointer-events: none;
+            text-transform: uppercase;
+        }
+
+        #loading {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: #ff0055; font-size: 20px; font-weight: bold; letter-spacing: 2px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="loading">GENERATING TEXTURE...</div>
+
+<div id="ui-layer">
+    <div class="hud-panel">
+        <h2>Controls</h2>
+        <p><span class="icon">✋</span> Move to Rotate</p>
+        <p><span class="icon">👌</span> Pinch to Explode</p>
+        <p><span class="icon">✊</span> Fist to Next Shape</p>
+    </div>
+</div>
+
+<div id="current-shape">DIDII</div>
+
+<div id="video-container">
+    <video id="input-video" playsinline></video>
+</div>
+
+<!-- Libraries -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<script>
+/** 
+ * 1. TEXT SAMPLING UTILITY
+ */
+function getTextCoordinates(text, fontScale = 1) {
+    const canvas = document.createElement('canvas');
+    const width = 600;
+    const height = 150;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+
+    // Draw text
+    ctx.fillStyle = 'black';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = 'white';
+    ctx.font = '900 80px "Arial", sans-serif'; 
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, width / 2, height / 2);
+
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const coords = [];
+
+    // Scan pixels
+    for (let y = 0; y < height; y += 3) { 
+        for (let x = 0; x < width; x += 3) {
+            if (imgData.data[(y * width + x) * 4] > 128) {
+                coords.push({
+                    x: (x - width / 2) * 0.1 * fontScale, 
+                    y: -(y - height / 2) * 0.1 * fontScale,
+                    z: 0
+                });
+            }
+        }
+    }
+    return coords;
+}
+
+// Pre-calculate text points
+const coordsDidii = getTextCoordinates("MY DIDII");
+const coordsLove = getTextCoordinates("I LOVE YOU");
+
+/** 
+ * 2. THREE.JS ENGINE 
+ */
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x050005, 0.02);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.z = 40;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const PARTICLE_COUNT = 30000;
+const geometry = new THREE.BufferGeometry();
+const positions = new Float32Array(PARTICLE_COUNT * 3);
+const colors = new Float32Array(PARTICLE_COUNT * 3);
+const targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+const targetColors = new Float32Array(PARTICLE_COUNT * 3);
+
+// Initialize randomly
+for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+    positions[i] = (Math.random() - 0.5) * 100;
+    colors[i] = 1;
+}
+
+geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+// Texture Generation (Soft Glow Dot)
+const spriteCanvas = document.createElement('canvas');
+spriteCanvas.width = 32; spriteCanvas.height = 32;
+const sCtx = spriteCanvas.getContext('2d');
+const grd = sCtx.createRadialGradient(16,16,0,16,16,16);
+grd.addColorStop(0, 'rgba(255, 255, 255, 1)');
+grd.addColorStop(1, 'rgba(255, 0, 50, 0)');
+sCtx.fillStyle = grd;
+sCtx.fillRect(0,0,32,32);
+const texture = new THREE.CanvasTexture(spriteCanvas);
+
+const material = new THREE.PointsMaterial({
+    size: 0.3,
+    vertexColors: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    map: texture,
+    transparent: true,
+    opacity: 0.9
+});
+
+const particles = new THREE.Points(geometry, material);
+scene.add(particles);
+
+/** 
+ * 3. SHAPE LOGIC
+ */
+// "Didii" is the first shape
+const shapes = ['Didii', 'I Love You', 'Heart', 'Flower', 'Sphere'];
+let currentShapeIndex = 0;
+
+function updateTargets(shapeName) {
+    document.getElementById('current-shape').innerText = shapeName;
+    
+    // Color Palettes
+    let c1 = new THREE.Color(), c2 = new THREE.Color();
+
+    if(shapeName === 'Didii')      { c1.set(0xff0080); c2.set(0xffcccc); } // Hot Pink & Pale
+    if(shapeName === 'I Love You') { c1.set(0xff0000); c2.set(0xffffff); } 
+    if(shapeName === 'Heart')      { c1.set(0xff0044); c2.set(0xaa0022); }
+    if(shapeName === 'Flower')     { c1.set(0xffaa00); c2.set(0xff00ff); }
+    if(shapeName === 'Sphere')     { c1.set(0x00ffff); c2.set(0x0000ff); }
+
+    for(let i=0; i<PARTICLE_COUNT; i++) {
+        let x, y, z;
+
+        if (shapeName === 'Didii') {
+            // Composite: Text + Heart
+            const splitPoint = PARTICLE_COUNT * 0.6; // 60% text, 40% heart
+            
+            if (i < splitPoint) {
+                // TEXT PART "MY DIDII"
+                const coord = coordsDidii[i % coordsDidii.length];
+                x = coord.x;
+                y = coord.y + 4; // Move text UP
+                z = (Math.random() - 0.5) * 1.5;
+            } else {
+                // HEART PART (Underneath)
+                const t = ((i - splitPoint) / (PARTICLE_COUNT - splitPoint)) * Math.PI * 2;
+                const r = 0.5;
+                // Parametric Heart
+                x = (16 * Math.pow(Math.sin(t), 3)) * r;
+                y = (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) * r;
+                y -= 8; // Move Heart DOWN
+                z = (Math.random() - 0.5) * 5; // Thickness
+            }
+        }
+        else if (shapeName === 'I Love You') {
+            const coord = coordsLove[i % coordsLove.length];
+            x = coord.x;
+            y = coord.y;
+            z = (Math.random() - 0.5) * 2;
+        } 
+        else if (shapeName === 'Heart') {
+            const t = (i / PARTICLE_COUNT) * Math.PI * 2;
+            const r = 1.2;
+            x = (16 * Math.pow(Math.sin(t), 3)) * r;
+            y = (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) * r;
+            z = (Math.random() - 0.5) * 8; 
+        }
+        else if (shapeName === 'Flower') {
+            const k = 5;
+            const theta = (i / PARTICLE_COUNT) * Math.PI * 20;
+            const r = 14 * Math.cos(k * theta);
+            x = r * Math.cos(theta);
+            y = r * Math.sin(theta);
+            z = (Math.random() - 0.5) * 4 + (Math.pow(r/5, 2)-3);
+        }
+        else { // Sphere
+            const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+            const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+            const r = 15;
+            x = r * Math.cos(theta) * Math.sin(phi);
+            y = r * Math.sin(theta) * Math.sin(phi);
+            z = r * Math.cos(phi);
+        }
+
+        targetPositions[i*3] = x;
+        targetPositions[i*3+1] = y;
+        targetPositions[i*3+2] = z;
+
+        const mix = Math.random();
+        const col = mix > 0.4 ? c1 : c2;
+        targetColors[i*3] = col.r;
+        targetColors[i*3+1] = col.g;
+        targetColors[i*3+2] = col.b;
+    }
+}
+
+/** 
+ * 4. HAND TRACKING 
+ */
+const videoElement = document.getElementById('input-video');
+let handPos = { x: 0, y: 0, pinch: 0 };
+let lastChange = 0;
+
+function onResults(results) {
+    document.getElementById('loading').style.display = 'none';
+    if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+        handPos.x *= 0.95; handPos.y *= 0.95; handPos.pinch *= 0.8;
+        return;
+    }
+
+    const hand = results.multiHandLandmarks[0];
+    const palmX = (hand[0].x + hand[9].x) / 2;
+    const palmY = (hand[0].y + hand[9].y) / 2;
+    
+    // Smoother Control mapping
+    handPos.x += ((palmX - 0.5) * 3 - handPos.x) * 0.1;
+    handPos.y += (-(palmY - 0.5) * 3 - handPos.y) * 0.1;
+
+    const d = Math.hypot(hand[8].x - hand[4].x, hand[8].y - hand[4].y);
+    const p = (d < 0.05) ? 1 : 0;
+    handPos.pinch += (p - handPos.pinch) * 0.15;
+
+    // Fist Logic
+    const isFist = hand[8].y > hand[6].y && hand[12].y > hand[10].y && hand[16].y > hand[14].y;
+    if(isFist && (Date.now() - lastChange > 1500)) {
+        currentShapeIndex = (currentShapeIndex + 1) % shapes.length;
+        updateTargets(shapes[currentShapeIndex]);
+        lastChange = Date.now();
+        // Trigger explosion visual
+        handPos.pinch = 0.8;
+    }
+}
+
+const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+hands.onResults(onResults);
+
+const cam = new Camera(videoElement, {
+    onFrame: async () => await hands.send({image: videoElement}),
+    width: 640, height: 480
+});
+cam.start();
+
+/** 
+ * 5. ANIMATION LOOP 
+ */
+updateTargets('Didii'); // START WITH DIDII
+const clock = new THREE.Clock();
+
+function animate() {
+    requestAnimationFrame(animate);
+    const delta = clock.getDelta();
+    const time = Date.now() * 0.001;
+
+    // Gentle floating rotation
+    particles.rotation.x += (handPos.y * 0.5 - particles.rotation.x) * 0.08;
+    particles.rotation.y += (-handPos.x * 0.5 - particles.rotation.y) * 0.08;
+
+    // Heartbeat logic
+    let pulse = 1;
+    if (shapes[currentShapeIndex] === 'Didii' || shapes[currentShapeIndex] === 'Heart') {
+        pulse = 1 + Math.sin(time * 3) * 0.05; // 3bps beat
+    }
+    
+    const explosion = pulse + (handPos.pinch * 5.0); // Large explosion
+
+    const pos = particles.geometry.attributes.position.array;
+    const col = particles.geometry.attributes.color.array;
+    const speed = 3.5 * delta;
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const i3 = i * 3;
+        
+        let tx = targetPositions[i3] * explosion;
+        let ty = targetPositions[i3+1] * explosion;
+        let tz = targetPositions[i3+2] * explosion;
+
+        // Add floaty wave for 'Didii' heart part
+        if (shapes[currentShapeIndex] === 'Didii' && i > PARTICLE_COUNT * 0.6) {
+             ty += Math.sin(time * 2 + tx * 0.1) * 0.5; 
+        }
+
+        // Random Sparkles on pinch
+        if(handPos.pinch > 0.1) {
+            tx += (Math.random()-0.5) * handPos.pinch * 4;
+            ty += (Math.random()-0.5) * handPos.pinch * 4;
+            tz += (Math.random()-0.5) * handPos.pinch * 4;
+        }
+
+        pos[i3] += (tx - pos[i3]) * speed;
+        pos[i3+1] += (ty - pos[i3+1]) * speed;
+        pos[i3+2] += (tz - pos[i3+2]) * speed;
+
+        col[i3] += (targetColors[i3] - col[i3]) * speed;
+        col[i3+1] += (targetColors[i3+1] - col[i3+1]) * speed;
+        col[i3+2] += (targetColors[i3+2] - col[i3+2]) * speed;
+    }
+
+    particles.geometry.attributes.position.needsUpdate = true;
+    particles.geometry.attributes.color.needsUpdate = true;
+    renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+
+</script>
+</body>
+</html>
